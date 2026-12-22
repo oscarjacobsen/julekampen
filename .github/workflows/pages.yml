@@ -1,0 +1,40 @@
+name: Publiser til GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tests/match.mjs
+      - name: Lag nettstedmappe
+        run: |
+          V="${GITHUB_SHA::8}"
+          mkdir _site
+          cp -r index.html manifest.webmanifest sw.js css vendor icons fonts _site/
+          # koden får ny mappe for hver versjon, så gamle filer aldri blandes med nye
+          cp -r js "_site/js-$V"
+          sed -i "s#js/main.js#js-$V/main.js#; s#css/style.css#css/style.css?v=$V#; s#content=\"dev\"#content=\"$(date -u +%d.%m.%Y)-${V::7}\"#" _site/index.html
+          sed -i "s/julekampen-dev/julekampen-$V/" _site/sw.js
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
