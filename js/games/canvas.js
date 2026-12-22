@@ -243,5 +243,5 @@ export function tegn(root, api) {
     if (b.dataset.x === 'undo' && undo.length) x.putImageData(undo.pop(), 0, 0);
     if (b.dataset.x === 'ok') api.done();
   });
-  return { score: () => (drawn ? 300 : 0), stop() {}, pic() { if (!drawn) return null; const s = document.createElement('canvas'); s.width = s.height = 260; s.getContext('2d').drawImage(c, 0, 0, 260, 260); return s.toDataURL('image/jpeg', 0.72); } };
+  return { score: () => (drawn ? 300 : 0), stop() {}, pic() { if (!drawn) return null; const s = document.createElement('canvas'); s.width = s.height = 240; s.getContext('2d').drawImage(c, 0, 0, 240, 240); return s.toDataURL('image/jpeg', 0.6); } };
 }

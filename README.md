@@ -6,6 +6,7 @@ Familiekamp for julaften. Én person lager kampen, resten blir med fra mobilen m
 
 - Registrering med navn, figur eller selfie med filtre (ansiktssporingen kjører på mobilen).
 - Tre vanskelighetsgrader: 3–6 år (leses høyt, svar med bilder), 7–12 år og voksen.
+- Plass til opptil 250 spillere. I store kamper får hver mobil bare toppen av lista og åtte tegninger å stemme på.
 - Egne spørsmål om familien, tegnekonkurranse med avstemning, og visning på storskjerm.
 - Selfier og tegninger går bare mellom enhetene i kampen. De lagres ikke på noen server.
 

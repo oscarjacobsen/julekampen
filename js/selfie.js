@@ -146,7 +146,7 @@ export function takeSelfie() {
       if (b.dataset.x === 'cancel') finish(null);
       if (b.dataset.x === 'again') { show(false); if (!stream && !src) camera(); }
       if (b.dataset.x === 'shoot' && src && !busy) { busy = true; if (stream) for (const n of [3, 2, 1]) { cd.textContent = n; sfx.tick(); await new Promise((r) => setTimeout(r, 650)); if (over) return; } cd.textContent = ''; box.classList.add('flash'); setTimeout(() => box.classList.remove('flash'), 300); show(true); busy = false; }
-      if (b.dataset.x === 'use') { const s = document.createElement('canvas'); s.width = s.height = 200; const q = s.getContext('2d'); q.imageSmoothingQuality = 'high'; q.drawImage(c, 0, 0, 200, 200); finish(s.toDataURL('image/jpeg', 0.75)); }
+      if (b.dataset.x === 'use') { const s = document.createElement('canvas'); s.width = s.height = 168; const q = s.getContext('2d'); q.imageSmoothingQuality = 'high'; q.drawImage(c, 0, 0, 168, 168); finish(s.toDataURL('image/jpeg', 0.7)); }
     });
   });
 }

@@ -67,9 +67,13 @@ function peerConn(dc, after) {
   return c;
 }
 
+// Hvor mange verten tar imot direkte. Resten sendes til meldingstjeneren, så mobilen til verten ikke kveles.
+const DIRECT = cfg.direct ?? (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 30 : 60);
+
 // ---------- vert ----------
 export function hostRoom(code, onConn, onState) {
   let peer = null, dead = false, timer, peerUp = false;
+  const direct = new Set();
   const report = () => onState?.({ direct: peerUp, relay: brokers.some((b) => b.up) });
 
   function startPeer() {
@@ -79,7 +83,11 @@ export function hostRoom(code, onConn, onState) {
     const p = (peer = new window.Peer(PRE + code, peerOpts()));
     const again = (ms) => { if (p === peer && !dead) { clearTimeout(timer); timer = setTimeout(startPeer, ms); } };
     p.on('open', () => { if (p === peer) { peerUp = true; report(); } });
-    p.on('connection', (dc) => dc.on('open', () => onConn(peerConn(dc))));
+    p.on('connection', (dc) => dc.on('open', () => {
+      if (direct.size >= DIRECT && !dc.metadata?.force) { dc.send(JSON.stringify({ t: 'busy' })); setTimeout(() => dc.close(), 1500); return; }
+      const c = peerConn(dc, () => direct.delete(c));
+      direct.add(c); c.send({ t: 'hi' }); onConn(c);
+    }));
     p.on('disconnected', () => { if (p !== peer || dead) return; peerUp = false; report(); setTimeout(() => { if (p === peer && !dead && !p.destroyed) { try { p.reconnect(); } catch (e) { again(500); } } }, 1500); });
     p.on('error', (e) => {
       if (p !== peer || dead || e.type === 'peer-unavailable' || e.type === 'webrtc') return;
@@ -130,7 +138,7 @@ export function hostRoom(code, onConn, onState) {
 // Prøver direkte først, og meldingstjenerne kort etter. Den første som får svar vinner.
 export function joinRoom(code, { timeout = 20000 } = {}) {
   return new Promise((resolve, reject) => {
-    let done = false;
+    let done = false, relayed = false;
     const cleanup = [];
     const timers = [];
     const win = (c, mine) => {
@@ -142,22 +150,31 @@ export function joinRoom(code, { timeout = 20000 } = {}) {
     timers.push(setTimeout(() => { done = true; cleanup.forEach((f) => f()); reject(new Error('Fant ikke kampen')); }, timeout));
 
     if (usePeer()) {
-      const tryPeer = () => {
+      const tryPeer = (force) => {
         if (done) return;
         const p = new window.Peer(peerOpts());
         const kill = () => { try { p.destroy(); } catch (e) { /* */ } };
         cleanup.push(kill);
-        p.on('error', () => { if (!done) { kill(); timers.push(setTimeout(tryPeer, 2500)); } });
+        p.on('error', () => { if (!done) { kill(); timers.push(setTimeout(() => tryPeer(force), 2500)); } });
         p.on('open', () => {
           if (done) return;
-          const dc = p.connect(PRE + code, { reliable: true });
-          dc.on('open', () => win(peerConn(dc, kill), kill));
+          const dc = p.connect(PRE + code, { reliable: true, metadata: { force } });
+          dc.on('open', () => {
+            const c = peerConn(dc, kill);
+            c.onmsg = (m) => {
+              c.onmsg = null;
+              if (m.t === 'hi') { win(c, kill); p.disconnect(); return; } // signaltjeneren trengs ikke mer
+              kill(); relay(); timers.push(setTimeout(() => tryPeer(true), 9000)); // fullt: ta meldingstjeneren, eller press på hvis den er stengt
+            };
+          });
         });
       };
-      tryPeer();
+      tryPeer(false);
     }
-    const relay = async () => {
-      if (done) return;
+    if (usePeer()) timers.push(setTimeout(relay, 2000)); else relay();
+    async function relay() {
+      if (done || relayed) return;
+      relayed = true;
       const k = await genKeys(), pub = te.encode(await pubOf(k));
       for (const url of BROKERS) {
         if (done) return;
@@ -184,7 +201,6 @@ export function joinRoom(code, { timeout = 20000 } = {}) {
         hi = setInterval(() => { if (!conn) hello(); }, 1500);
         cleanup.push(kill);
       }
-    };
-    if (usePeer()) timers.push(setTimeout(relay, 2000)); else relay();
+    }
   });
 }

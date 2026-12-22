@@ -37,3 +37,18 @@ assert.equal(m2.phase, 'intro'); assert.equal(m2.task, 'lop'); assert.deepEqual(
 A.b.send({ t: 'res', i: 2, seed: m.seed, score: 1000 }); B.b.send({ t: 'res', i: 2, seed: m.seed, score: 10 }); await flush();
 await go(20 + 6); assert.equal(A.st.phase, 'final'); assert.equal(A.st.players[0].name, 'A'); assert.equal(A.st.players[0].score, 3150);
 console.log('Kampmotoren er i orden.');
+
+// stor kamp: 150 spillere, hver gjest får kort liste, åtte tegninger og riktig plassering
+{
+  const g = new Match({ name: 'Stor', tasks: ['tegn', 'lop'], own: [], auto: true }, { now: () => t }); clearInterval(g.timer); clearInterval(g.beat);
+  const l = Array.from({ length: 150 }, (_, k) => { const [a, b] = loop(); a.kind = 'relay'; const c = { b }; g.connect(a); b.onmsg = (x) => { c[x.t] = x; }; b.send({ t: 'join', pid: 'q' + k, name: 'N' + k, fig: '🎅', level: 2 }); return c; });
+  await flush(); g.advance(); g.play(); await flush();
+  assert.equal(l[80].st.cnt, 150); assert(l[80].st.players.length <= 15); assert(JSON.stringify(l[80].st).length < 4000);
+  l.forEach((c) => c.b.send({ t: 'res', i: 0, seed: g.seed, score: 300, pic: 'data:image/jpeg;base64,AAAA' })); await flush(); g.tick(); await new Promise((r) => setTimeout(r, 5000));
+  assert.equal(g.phase, 'vote'); const seen = {};
+  l.forEach((c) => { const ids = Object.keys(c.art.art); assert.equal(ids.length, 8); assert(!ids.includes(c.st.you)); ids.forEach((id) => { seen[id] = (seen[id] || 0) + 1; }); });
+  assert(Object.values(seen).every((n) => n === 8), 'alle tegninger vises like ofte');
+  l.forEach((c) => c.b.send({ t: 'vote', i: 0, to: Object.keys(c.art.art)[0] })); await flush(); g.tick(); await flush();
+  assert.equal(g.phase, 'podium'); assert(l[149].st.players.some((p) => p.id === l[149].st.you)); g.close();
+  console.log('Stor kamp er i orden.');
+}

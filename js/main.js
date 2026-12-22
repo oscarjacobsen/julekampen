@@ -1,6 +1,6 @@
 import { $, $$, el, esc, store, FIGS, face, okPic, rng, clamp } from './util.js';
 import { hostRoom, joinRoom, newCode, newId } from './net.js';
-import { Match, loop, INTRO, VOTE, PODIUM } from './host.js';
+import { Match, loop, INTRO, VOTE, PODIUM, SMALL } from './host.js';
 import { TASKS, byId } from './games/index.js';
 import { songList, SONG_SECS } from './games/quiz.js';
 import { sfx, unlock, soundOn, toggleSound, say, playTune, stopTune } from './sound.js';
@@ -9,7 +9,7 @@ const app = $('#app');
 const VERSION = $('meta[name=app-version]').content;
 let match = null, room = null, conn = null; // vert
 let S = null, pics = {}, art = {}, code = '', me = null, isHost = false, watching = false;
-let view = null, viewKey = '', deadline = 0, game = null, sent = null, gone = false, lastMsg = 0, connecting = false, tries = 0, lock = null, net = { direct: false, relay: false }, epoch = 0;
+let view = null, viewKey = '', deadline = 0, game = null, sent = null, gone = false, lastMsg = 0, connecting = false, tries = 0, lock = null, net = { direct: false, relay: false }, epoch = 0, picV = {}, asked = {}, acked = null;
 
 addEventListener('pointerdown', unlock, { passive: true });
 addEventListener('click', unlock, { passive: true });
@@ -51,7 +51,7 @@ function home() {
     if (g === 'watch') { const c = $('#code').value.replace(/\D/g, ''); if (c.length !== 4) { toast('Skriv koden øverst først.'); $('#code').focus(); return; } code = c; watching = true; me = null; connect(); }
   };
 }
-function leaveAll() { epoch++; stopGame(); room?.close(); match?.close(); const c = conn; conn = null; c?.close(); room = match = null; S = null; view = null; viewKey = ''; pics = {}; art = {}; isHost = watching = gone = connecting = false; me = null; lock?.release?.(); lock = null; }
+function leaveAll() { epoch++; stopGame(); room?.close(); match?.close(); const c = conn; conn = null; c?.close(); room = match = null; S = null; view = null; viewKey = ''; pics = {}; picV = {}; asked = {}; art = {}; isHost = watching = gone = connecting = false; me = null; lock?.release?.(); lock = null; }
 
 // ---------- lag kamp ----------
 function create() {
@@ -156,35 +156,45 @@ async function connect() {
 }
 function reconnect() { if (gone || isHost || connecting) return; const c = conn; conn = null; c?.close(); connect(); }
 function offline(on) { let o = $('.offline'); if (on && !o) document.body.append(el('<div class="offline" role="status">Kobler til igjen …</div>')); if (!on) o?.remove(); }
+// Mister mange forbindelsen samtidig, spres nye forsøk utover noen sekunder
 function wire(c) {
   conn = c;
-  c.onclose = () => { if (conn === c) { conn = null; if (!gone) setTimeout(reconnect, 600); } };
+  c.onclose = () => { if (conn === c) { conn = null; if (!gone) setTimeout(reconnect, 600 + Math.random() * Math.min(4000, (S?.cnt || 0) * 40)); } };
   c.onmsg = (m) => {
     if (conn !== c) return; lastMsg = Date.now();
-    if (m.t === 'st') { offline(false); state(m); } else if (m.t === 'pics') { for (const k in m.pics) if (okPic(m.pics[k])) pics[k] = m.pics[k]; else delete pics[k]; view?.pics?.(); } else if (m.t === 'art') { art = m.art || {}; view?.art?.(); } else if (m.t === 'live') { if (S && m.i === S.i) { S.live = m.live; view?.live?.(); } } else if (['kicked', 'closed', 'replaced', 'no'].includes(m.t)) {
+    if (m.t === 'st') { offline(false); state(m); wantPics(); } else if (m.t === 'hb') { if (S && m.v !== S.v) c.send({ t: 'sync' }); } else if (m.t === 'ack') acked = m.seed; else if (m.t === 'pics') { for (const k in m.pics) if (okPic(m.pics[k])) { pics[k] = m.pics[k]; picV[k] = m.pv[k]; } view?.pics?.(); wantPics(); } else if (m.t === 'art') { art = m.art || {}; view?.art?.(); } else if (m.t === 'live') { if (S && m.i === S.i) { S.live = m.live; view?.live?.(); } } else if (['kicked', 'closed', 'replaced', 'no'].includes(m.t)) {
       const t = { kicked: 'Verten tok deg ut av kampen.', closed: 'Verten avsluttet kampen.', replaced: 'Du er med fra et annet vindu.', no: m.why }[m.t];
       if (m.t === 'closed' && S?.phase === 'final') { gone = true; return; }
       gone = true; stopGame(); offline(false); set(`<main class="wait"><h1>${esc(t)}</h1><button class="primary" data-x="home">Til forsiden</button></main>`, 'p-wait'); app.onclick = (e) => { if (e.target.closest('button')) home(); };
     }
   };
 }
+// Henter bare bildene som faktisk skal vises, noen om gangen
+function wantPics() {
+  if (!S || !conn) return;
+  const now = Date.now(), ids = [];
+  for (const p of S.players) { if (!p.pv) delete pics[p.id]; else if (picV[p.id] !== p.pv && now - (asked[p.id] || 0) > 9000) ids.push(p.id); }
+  const l = ids.slice(0, 10); if (!l.length) return;
+  l.forEach((id) => { asked[id] = now; }); conn.send({ t: 'need', ids: l });
+}
 setInterval(() => {
   if (!conn || gone) return;
   conn.send({ t: 'ping' });
   // svaret sendes på nytt til verten har kvittert
-  if (sent && S?.phase === 'play' && sent.i === S.i && sent.seed === S.seed && !S.done.includes(S.you)) conn.send(sent);
-  if (!isHost && S && Date.now() - lastMsg > 10000) reconnect();
-}, 2500);
+  if (sent && S?.phase === 'play' && sent.i === S.i && sent.seed === S.seed && acked !== sent.seed) conn.send(sent);
+  wantPics();
+  if (!isHost && S && Date.now() - lastMsg > 14000) reconnect();
+}, 4000);
 
 // ---------- tilstand ----------
 function state(m) {
-  if (gone) return; const p0 = S?.players.length || 0; S = m;
+  if (gone) return; const p0 = S?.cnt || 0; S = m;
   const key = `${m.phase}:${m.i}:${m.seed}:${m.you ? 1 : 0}`;
   if (key !== viewKey) {
     viewKey = key; deadline = performance.now() + m.left * 1000; stopGame(); stopTune(); document.querySelector('.fx')?.remove();
     view = { lobby, intro, play, vote, podium, final }[m.phase]() || {}; awake();
   } else { if (m.phase === 'podium' || (m.phase === 'play' && m.left < 0.2)) deadline = performance.now() + m.left * 1000; view?.up?.(); }
-  if (m.phase === 'lobby' && m.players.length > p0 && p0) sfx.join();
+  if (m.phase === 'lobby' && m.cnt > p0 && p0) sfx.join();
 }
 const hud = (t = '') => `<header class="hud"><span class="step">${S.i >= 0 ? `${S.i + 1}/${S.n}` : ''}</span><b>${t}</b><span class="tools">${isHost ? '<button data-h="menu" aria-label="Vertsmeny">⚙️</button>' : ''}<button data-h="snd" aria-label="Lyd av og på">${soundOn() ? '🔊' : '🔇'}</button></span></header>`;
 document.addEventListener('click', (e) => {
@@ -194,13 +204,14 @@ document.addEventListener('click', (e) => {
   if (h === 'menu') menu();
 });
 function menu() {
+  const from = viewKey; // knappen gjelder bare det som var på skjermen da menyen ble åpnet
   const d = el(`<dialog class="ask menu"><h2>Vertsmeny</h2><p>Kode <b>${esc(code)}</b>. Nye spillere kan bli med når som helst.</p><div class="qr small">${qr(link())}</div>
     <button class="wide green" value="next">${{ intro: 'Start oppgaven nå', play: 'Avslutt oppgaven nå', vote: 'Avslutt avstemningen', podium: 'Neste oppgave' }[S.phase] || 'Lukk'}</button>
     <button class="wide ghost" value="auto">Gå videre av seg selv: ${S.auto ? 'på' : 'av'}</button>
     <details><summary>Ta ut en spiller</summary>${S.players.map((p) => `<button class="wide ghost" value="k-${p.id}">${esc(p.name)}</button>`).join('')}</details>
     <button class="wide ghost" value="end">Avslutt kampen</button><button class="wide primary" value="x">Lukk</button></dialog>`);
   document.body.append(d); d.showModal(); d.onclose = () => d.remove();
-  d.onclick = async (e) => { const v = e.target.closest('button')?.value; if (!v) return; d.close(); if (v === 'next' && S.phase !== 'lobby' && S.phase !== 'final') match.advance(); if (v === 'auto') match.setAuto(!S.auto); if (v.startsWith('k-')) match.kick(v.slice(2)); if (v === 'end' && await ask('Avslutte kampen?', 'Poengene blir borte for alle.', 'Avslutt')) { store.del('host'); home(); } };
+  d.onclick = async (e) => { const v = e.target.closest('button')?.value; if (!v) return; d.close(); if (v === 'next' && viewKey === from && !['lobby', 'final'].includes(S.phase)) match.advance(); if (v === 'auto') match.setAuto(!S.auto); if (v.startsWith('k-')) match.kick(v.slice(2)); if (v === 'end' && await ask('Avslutte kampen?', 'Poengene blir borte for alle.', 'Avslutt')) { store.del('host'); home(); } };
 }
 
 // ---------- venterommet ----------
@@ -209,8 +220,9 @@ function lobby() {
   set(`${hud(esc(S.name))}<main class="lobby ${isHost || watching ? 'big' : ''}">${isHost || watching ? `<section class="invite"><div class="qr">${qr(u)}</div><div><p>Skann med kameraet, eller gå til <b>${esc(location.host + location.pathname)}</b> og skriv</p><strong class="digits">${esc(code)}</strong>${navigator.share ? '<button class="ghost small" data-x="share">Del lenken</button>' : '<button class="ghost small" data-x="copy">Kopier lenken</button>'}<p class="net"></p></div></section>` : '<section class="in"><h1>Du er med!</h1><p>Vent til verten starter kampen.</p></section>'}
     <h2 id="cnt"></h2><ul class="crowd"></ul></main>${isHost ? '<footer class="bar"><button class="ghost" data-x="me"></button><button class="primary" data-h="next">Start kampen</button></footer>' : ''}`, 'p-lobby');
   const up = () => {
-    $('#cnt').textContent = S.players.length ? `${plural(S.players.length)} klare` : 'Venter på de første spillerne';
-    $('.crowd').innerHTML = [...S.players].sort((a, b) => +a.id.slice(1) - +b.id.slice(1)).map((p) => `<li class="${p.on ? '' : 'off'}">${face(p, pics, 'l')}<span>${esc(p.name)}</span></li>`).join('');
+    $('#cnt').textContent = S.cnt ? `${plural(S.cnt)} klare` : 'Venter på de første spillerne';
+    const more = S.cnt - S.players.length; $('.crowd').classList.toggle('many', S.players.length > SMALL);
+    $('.crowd').innerHTML = [...S.players].sort((a, b) => +a.id.slice(1) - +b.id.slice(1)).map((p) => `<li class="${p.on ? '' : 'off'}">${face(p, pics, 'l')}<span>${esc(p.name)}</span></li>`).join('') + (more > 0 ? `<li class="more">+${more}</li>` : '');
     if (isHost) { $('[data-h=next]').disabled = !S.players.length; $('[data-x=me]').textContent = mine() ? 'Endre meg' : 'Jeg vil også spille'; }
   };
   const netUp = () => { const n = $('.net'); if (n && isHost) n.textContent = net.direct || net.relay ? '✓ Klar til å ta imot spillere' : 'Kobler til nettet …'; };
@@ -264,12 +276,12 @@ function play() {
 // Løpet: vises på storskjerm og for dem som er ferdige
 function raceView(t) {
   const res = sent && sent.i === S.i && sent.seed === S.seed ? sent : null;
-  set(`${hud(t.name)}<div class="timer"><i></i></div><main class="race">${res ? (t.vote ? '<h1>Fin tegning!</h1><p>Snart stemmer alle på favoritten.</p>' : `<h1>${nr(res.score * (S.last ? 2 : 1))} poeng</h1><p>Venter på de andre …</p>`) : `<div class="medal s"><i>${t.icon}</i></div><p>${mine() ? 'Du blir med fra neste oppgave.' : t.how}</p>`}<ul></ul></main>`, 'p-race');
+  set(`${hud(t.name)}<div class="timer"><i></i></div><main class="race">${res ? (t.vote ? '<h1>Fin tegning!</h1><p>Snart stemmer alle på favoritten.</p>' : `<h1>${nr(res.score * (S.last ? 2 : 1))} poeng</h1><p>Venter på de andre …</p>`) : `<div class="medal s"><i>${t.icon}</i></div><p>${mine() ? 'Du blir med fra neste oppgave.' : t.how}</p>`}<p class="cnt"></p><ul></ul></main>`, 'p-race');
   let songT = [];
   if (!mine() && isHost && t.id === 'sang' && t.secs - left() < 2) songList(rng(S.seed)).forEach((s, k) => songT.push(setTimeout(() => playTune(s[2]), k * SONG_SECS * 1000 + 200)));
   const iv = setInterval(() => { const b = $('.timer i'); if (b) b.style.width = `${(left() / t.secs) * 100}%`; }, 250);
   game = { stop() { clearInterval(iv); songT.forEach(clearTimeout); stopTune(); } };
-  const up = () => { const ul = $('.race ul'); if (!ul) return; const l = S.live || {}; ul.innerHTML = [...S.players].sort((a, b) => (l[b.id] || 0) - (l[a.id] || 0)).slice(0, 12).map((p) => `<li class="${S.done.includes(p.id) ? 'ok' : ''} ${p.on ? '' : 'off'}">${face(p, pics)}<span>${esc(p.name)}</span><div><i style="width:${(l[p.id] || 0) / 10}%"></i></div><b>${S.done.includes(p.id) ? '✓' : ''}</b></li>`).join(''); };
+  const up = () => { const ul = $('.race ul'); if (!ul) return; $('.race .cnt').textContent = `${S.nd} av ${S.on} er ferdige`; const l = S.live || {}; ul.innerHTML = [...S.players].sort((a, b) => (l[b.id] || 0) - (l[a.id] || 0)).slice(0, 12).map((p) => `<li class="${S.done.includes(p.id) ? 'ok' : ''} ${p.on ? '' : 'off'}">${face(p, pics)}<span>${esc(p.name)}</span><div><i style="width:${(l[p.id] || 0) / 10}%"></i></div><b>${S.done.includes(p.id) ? '✓' : ''}</b></li>`).join(''); };
   up(); return { up, live: up, pics: up };
 }
 
@@ -280,7 +292,7 @@ function vote() {
   if (p?.level === 0) say('Trykk på den tegningen du liker best!');
   const box = $('.gallery div');
   const draw = () => { box.innerHTML = Object.entries(art).filter(([, a]) => okPic(a)).map(([id, a]) => `<button data-v="${id}" class="${id === my ? 'on' : ''}" ${id === S.you || !p ? 'disabled' : ''}><img alt="Tegning" src="${a}">${id === S.you ? '<span>Din</span>' : ''}</button>`).join(''); up(); };
-  const up = () => { $('.vc').textContent = `${S.voted.length} av ${S.players.filter((q) => q.on).length} har stemt`; };
+  const up = () => { $('.vc').textContent = `${S.nv} av ${S.on} har stemt`; };
   box.onclick = (e) => { const b = e.target.closest('button'); if (!b || b.disabled) return; my = b.dataset.v; sfx.good(); conn?.send({ t: 'vote', i: S.i, to: my }); $$('button', box).forEach((q) => q.classList.toggle('on', q === b)); };
   const iv = setInterval(() => { const b = $('.timer i'); if (b) b.style.width = `${(left() / VOTE) * 100}%`; if (my && !S.voted.includes(S.you)) conn?.send({ t: 'vote', i: S.i, to: my }); }, 1000);
   game = { stop: () => clearInterval(iv) }; draw(); return { art: draw, up };
@@ -288,13 +300,15 @@ function vote() {
 
 // ---------- pallen ----------
 const top3 = () => S.players.filter((p) => p.score > 0).slice(0, 3);
+// resten av lista: i store kamper bare de øverste og deg selv
+const others = () => { const l = S.players.filter((q) => !top3().includes(q)); return l.length <= SMALL ? l : l.filter((q, k) => k < 9 || q.id === S.you); };
 const steps = (l) => [1, 0, 2].map((k) => { const p = l[k]; return `<div class="spot s${k + 1} ${p ? '' : 'none'}">${p ? `${face(p, pics, 'xl')}<b>${esc(p.name)}</b><span>${nr(p.score)}</span>` : ''}<div class="block"><em>${p ? p.rank : k + 1}</em></div></div>`; }).join('');
 function podium() {
   const t = byId(S.task), p = mine(), best = S.players.filter((q) => S.best?.includes(q.id));
   set(`${hud(`Pallen etter ${S.i + 1} av ${S.n}`)}<main class="podium"><div class="stand">${steps(top3())}</div>
-    ${p ? `<p class="you">Du fikk <b>${nr(p.gain)}</b> poeng og er på <b>${p.rank}. plass</b></p>` : ''}${best.length && best.length <= 3 ? `<p class="winner">${t.icon} Best i ${t.name}: <b>${best.map((q) => esc(q.name)).join(' og ')}</b></p>` : ''}<div class="prize"></div>
+    ${p ? `<p class="you">Du fikk <b>${nr(p.gain)}</b> poeng og er på <b>${p.rank}. plass</b>${S.cnt > SMALL ? ` av ${S.cnt}` : ''}</p>` : ''}${best.length && best.length <= 3 ? `<p class="winner">${t.icon} Best i ${t.name}: <b>${best.map((q) => esc(q.name)).join(' og ')}</b></p>` : ''}<div class="prize"></div>
     <ol class="rest" start="4"></ol><p class="nextup"></p></main>${isHost ? '<footer class="bar"><button class="primary" data-h="next">Neste oppgave</button></footer>' : ''}`, 'p-podium');
-  const up = () => { $('.stand').innerHTML = steps(top3()); $('.rest').innerHTML = S.players.filter((q) => !top3().includes(q)).map((q) => `<li class="${q.id === S.you ? 'me' : ''}"><em>${q.rank}</em>${face(q, pics)}<span>${esc(q.name)}</span><b>${nr(q.score)}</b><small>+${nr(q.gain)}</small></li>`).join(''); };
+  const up = () => { $('.stand').innerHTML = steps(top3()); $('.rest').innerHTML = others().map((q) => `<li class="${q.id === S.you ? 'me' : ''}"><em>${q.rank}</em>${face(q, pics)}<span>${esc(q.name)}</span><b>${nr(q.score)}</b><small>+${nr(q.gain)}</small></li>`).join(''); };
   const artUp = () => { const w = best[0]; if (t.vote && w && okPic(art[w.id])) $('.prize').innerHTML = `<img alt="Vinnertegningen" src="${art[w.id]}">`; };
   const iv = setInterval(() => { const n = $('.nextup'); if (n) n.textContent = S.auto ? `Neste oppgave om ${Math.ceil(left())}` : isHost ? '' : 'Venter på verten …'; }, 250);
   sfx.roll(); const f = setTimeout(() => { sfx.fanfare(); confetti(60); }, 1500);
@@ -303,7 +317,7 @@ function podium() {
 }
 function final() {
   const l = top3(), w = S.players.filter((p) => p.rank === 1 && p.score > 0), p = mine();
-  set(`${hud(esc(S.name))}<main class="podium final"><p class="and">Vinneren av Julekampen er …</p><h1 class="champ">${w.map((q) => esc(q.name)).join(' og ') || 'Ingen!'}</h1><div class="stand">${steps(l)}</div>${p ? `<p class="you">Du kom på <b>${p.rank}. plass</b> med <b>${nr(p.score)}</b> poeng</p>` : ''}<ol class="rest" start="4">${S.players.filter((q) => !l.includes(q)).map((q) => `<li class="${q.id === S.you ? 'me' : ''}"><em>${q.rank}</em>${face(q, pics)}<span>${esc(q.name)}</span><b>${nr(q.score)}</b></li>`).join('')}</ol></main>
+  set(`${hud(esc(S.name))}<main class="podium final"><p class="and">Vinneren av Julekampen er …</p><h1 class="champ">${w.map((q) => esc(q.name)).join(' og ') || 'Ingen!'}</h1><div class="stand">${steps(l)}</div>${p ? `<p class="you">Du kom på <b>${p.rank}. plass</b>${S.cnt > SMALL ? ` av ${S.cnt}` : ''} med <b>${nr(p.score)}</b> poeng</p>` : ''}<ol class="rest" start="4">${others().map((q) => `<li class="${q.id === S.you ? 'me' : ''}"><em>${q.rank}</em>${face(q, pics)}<span>${esc(q.name)}</span><b>${nr(q.score)}</b></li>`).join('')}</ol></main>
     <footer class="bar">${isHost ? '<button class="ghost" data-x="end">Avslutt</button><button class="primary" data-x="again">Ny runde, samme gjeng</button>' : '<button class="ghost" data-x="home">Til forsiden</button>'}</footer>`, 'p-podium p-final');
   sfx.roll(); const T = [setTimeout(() => sfx.roll(), 1300), setTimeout(() => { sfx.fanfare(); confetti(160); }, 4300), setTimeout(() => confetti(120), 7000)];
   game = { stop: () => T.forEach(clearTimeout) };
